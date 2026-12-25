@@ -267,4 +267,121 @@ describe('supports xhr adapter config handling', function () {
       assert.strictEqual(FakeXMLHttpRequest.last.requestHeaders['X-XSRF-TOKEN'], 'token-for-XSRF-TOKEN');
     });
   });
+
+  // GHSA-xx6v-rp6x-q39c: a non-boolean truthy withXSRFToken must not short-circuit
+  // the same-origin check and leak the XSRF token cross-origin.
+  describe('GHSA-xx6v-rp6x-q39c non-boolean withXSRFToken', function () {
+    var xhrPath = require.resolve('../../../lib/adapters/xhr');
+    var isURLSameOriginPath = require.resolve('../../../lib/helpers/isURLSameOrigin');
+    var originAwareXhrAdapter;
+
+    // `isURLSameOrigin` is chosen once at require time and always reports
+    // same-origin outside a browser, so load a dedicated copy of the adapter
+    // bound to an origin check that treats absolute URLs as cross-origin.
+    before(function () {
+      var isURLSameOriginModule = require.cache[isURLSameOriginPath];
+      var originalIsURLSameOrigin = isURLSameOriginModule.exports;
+      var originalXhrModule = require.cache[xhrPath];
+
+      isURLSameOriginModule.exports = function isURLSameOrigin(requestURL) {
+        return !/^([a-z][a-z\d+\-.]*:)?\/\//i.test(requestURL);
+      };
+      delete require.cache[xhrPath];
+      try {
+        originAwareXhrAdapter = require(xhrPath);
+      } finally {
+        isURLSameOriginModule.exports = originalIsURLSameOrigin;
+        require.cache[xhrPath] = originalXhrModule;
+      }
+    });
+
+    beforeEach(function () {
+      utils.isStandardBrowserEnv = function isStandardBrowserEnv() {
+        return true;
+      };
+      cookies.read = function read() {
+        return '12345';
+      };
+    });
+
+    function xsrfConfig(extra) {
+      return requestConfig(Object.assign({
+        xsrfHeaderName: 'X-XSRF-TOKEN',
+        xsrfCookieName: 'XSRF-TOKEN'
+      }, extra));
+    }
+
+    [
+      ['number 1', 1],
+      ['string "false"', 'false'],
+      ['empty object', {}],
+      ['empty array', []]
+    ].forEach(function (leakCase) {
+      it('should not send xsrf header cross-origin when withXSRFToken = ' + leakCase[0], function () {
+        return originAwareXhrAdapter(xsrfConfig({
+          url: 'http://example.com/',
+          withXSRFToken: leakCase[1]
+        })).then(function () {
+          assert.strictEqual(FakeXMLHttpRequest.last.requestHeaders['X-XSRF-TOKEN'], undefined);
+        });
+      });
+    });
+
+    it('should not send xsrf header cross-origin when a withXSRFToken function returns a non-boolean truthy value', function () {
+      return originAwareXhrAdapter(xsrfConfig({
+        url: 'http://example.com/',
+        withXSRFToken: function () {
+          return 1;
+        }
+      })).then(function () {
+        assert.strictEqual(FakeXMLHttpRequest.last.requestHeaders['X-XSRF-TOKEN'], undefined);
+      });
+    });
+
+    it('should not send xsrf header cross-origin when Object.prototype.withXSRFToken is polluted', function () {
+      Object.prototype.withXSRFToken = 1;
+
+      return originAwareXhrAdapter(xsrfConfig({
+        url: 'http://example.com/'
+      })).then(function () {
+        assert.strictEqual(FakeXMLHttpRequest.last.requestHeaders['X-XSRF-TOKEN'], undefined);
+      });
+    });
+
+    it('should still send xsrf header cross-origin when withXSRFToken === true (strict)', function () {
+      return originAwareXhrAdapter(xsrfConfig({
+        url: 'http://example.com/',
+        withXSRFToken: true
+      })).then(function () {
+        assert.strictEqual(FakeXMLHttpRequest.last.requestHeaders['X-XSRF-TOKEN'], '12345');
+      });
+    });
+
+    it('should still send xsrf header cross-origin when a withXSRFToken function returns true', function () {
+      return originAwareXhrAdapter(xsrfConfig({
+        url: 'http://example.com/',
+        withXSRFToken: function () {
+          return true;
+        }
+      })).then(function () {
+        assert.strictEqual(FakeXMLHttpRequest.last.requestHeaders['X-XSRF-TOKEN'], '12345');
+      });
+    });
+
+    it('should still send xsrf header same-origin when withXSRFToken is undefined', function () {
+      return originAwareXhrAdapter(xsrfConfig({
+        url: '/foo'
+      })).then(function () {
+        assert.strictEqual(FakeXMLHttpRequest.last.requestHeaders['X-XSRF-TOKEN'], '12345');
+      });
+    });
+
+    it('should not send xsrf header cross-origin when withXSRFToken is undefined', function () {
+      return originAwareXhrAdapter(xsrfConfig({
+        url: 'http://example.com/'
+      })).then(function () {
+        assert.strictEqual(FakeXMLHttpRequest.last.requestHeaders['X-XSRF-TOKEN'], undefined);
+      });
+    });
+  });
 });

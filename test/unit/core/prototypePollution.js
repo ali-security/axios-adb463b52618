@@ -33,6 +33,7 @@ describe("Prototype Pollution Protection", function () {
     delete Object.prototype.visitor;
     delete Object.prototype.get;
     delete Object.prototype.set;
+    delete Object.prototype.validateStatus;
   });
 
   describe("utils.merge", function () {
@@ -178,9 +179,10 @@ describe("Prototype Pollution Protection", function () {
 
       assert.strictEqual(Object.prototype.polluted, undefined);
       assert.strictEqual(result.url, "/api/test");
-      assert.strictEqual(result.hasOwnProperty("__proto__"), false);
-      assert.strictEqual(result.hasOwnProperty("constructor"), false);
-      assert.strictEqual(result.hasOwnProperty("prototype"), false);
+      var hasOwn = Object.prototype.hasOwnProperty;
+      assert.strictEqual(hasOwn.call(result, "__proto__"), false);
+      assert.strictEqual(hasOwn.call(result, "constructor"), false);
+      assert.strictEqual(hasOwn.call(result, "prototype"), false);
     });
 
     it("should filter dangerous keys in headers", function () {
@@ -374,6 +376,47 @@ describe("Prototype Pollution Protection", function () {
         result.headers.common["Content-Type"],
         "application/json",
       );
+    });
+  });
+
+  // GHSA-w9j2-pvgh-6h63: mergeDirectKeys must not inherit validateStatus from
+  // Object.prototype (was using the `in` operator which traverses the chain).
+  describe("GHSA-w9j2-pvgh-6h63 validateStatus merge", function () {
+    it("should not inherit a polluted validateStatus during mergeConfig", function () {
+      Object.prototype.validateStatus = function () { return true; };
+
+      var merged = mergeConfig(defaults, { url: "/x" });
+
+      assert.strictEqual(merged.validateStatus, defaults.validateStatus);
+    });
+
+    it("should keep 4xx/5xx responses rejected when Object.prototype.validateStatus is polluted", async function () {
+      this.timeout(10000);
+      var http = require("http");
+      var axios = require("../../../index");
+
+      Object.prototype.validateStatus = function () { return true; };
+
+      var server = http.createServer(function (req, res) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end('{"error":"unauthorized"}');
+      });
+
+      await new Promise(function (resolve) { server.listen(0, "127.0.0.1", resolve); });
+      var port = server.address().port;
+
+      try {
+        var threw = false;
+        try {
+          await axios.get("http://127.0.0.1:" + port + "/");
+        } catch (err) {
+          threw = true;
+          assert.strictEqual(err.response.status, 401);
+        }
+        assert.strictEqual(threw, true);
+      } finally {
+        await new Promise(function (resolve) { server.close(resolve); });
+      }
     });
   });
 
