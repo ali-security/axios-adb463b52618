@@ -33,7 +33,7 @@ const buildConfig = (config) => {
 };
 
 export default async () => {
-  const year = new Date().getFullYear();
+  const year = 2024;
   const banner = `// ${lib.name} v${lib.version} Copyright (c) ${year} ${lib.author}`;
 
   return [

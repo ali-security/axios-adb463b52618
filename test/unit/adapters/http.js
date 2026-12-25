@@ -469,9 +469,9 @@ describe('supports http with nodejs', function () {
     server = http.createServer(function (req, res) {
       assert.strictEqual(req.headers['content-length'], '42');
       res.end();
-    }).listen(4444, function () {
+    }).listen(0, function () {
       var headers = { 'CoNtEnT-lEnGtH': '42' }; // wonky casing to ensure caseless comparison
-      axios.post('http://localhost:4444/', 'foo', { headers }).then(function () {
+      axios.post('http://localhost:' + server.address().port + '/', 'foo', { headers }).then(function () {
         done();
       }).catch(done);
     });

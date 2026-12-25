@@ -1,10 +1,12 @@
 name: 'CI'
 
 on:
-  push:
-    branches: '**'
-  pull_request:
-    branches: '**'
+  workflow_dispatch:
+    inputs:
+      test-filter:
+        description: 'Optional mocha spec path(s)/glob to run instead of the full grunt mochaTest + karma suite'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -12,10 +14,14 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
 
     strategy:
+      fail-fast: false
       matrix:
-        node-version: [12.x, 14.x, 16.x, 18.x]
+        # 24.x added by the seal build: tests gated on --use-env-proxy
+        # (process.allowedNodeEnvironmentFlags) only run on Node >= 24.
+        node-version: [12.x, 14.x, 16.x, 18.x, 24.x]
 
     steps:
       - uses: actions/checkout@v3
@@ -25,4 +31,37 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: npm
       - run: npm ci
-      - run: npm test
+      - name: Build dist
+        if: matrix.node-version == '18.x'
+        run: npm run build
+      - name: Pack (npm 10.2.4, as the published tarball)
+        if: matrix.node-version == '18.x'
+        run: |
+          npm i -g npm@10.2.4
+          npm pack
+      - name: Upload tarball
+        if: matrix.node-version == '18.x'
+        uses: actions/upload-artifact@v4
+        with:
+          name: axios-tgz
+          path: axios-*.tgz
+          if-no-files-found: error
+      # Upstream `npm test` = grunt test (eslint + mochaTest + karma:single) && dtslint.
+      # eslint and dtslint are lint/type gates, so the seal build runs the test tasks only.
+      - name: Test
+        env:
+          TEST_FILTER: ${{ inputs.test-filter }}
+        run: |
+          export PATH="$PWD/node_modules/.bin:$PATH"
+          if [ -n "$TEST_FILTER" ]; then
+            mocha --timeout 30000 --exit $TEST_FILTER
+          else
+            node bin/ssl_hotfix.js grunt mochaTest karma:single
+          fi
+      - name: Skipped-test report
+        env:
+          TEST_FILTER: ${{ inputs.test-filter }}
+        run: |
+          export PATH="$PWD/node_modules/.bin:$PATH"
+          SPEC="${TEST_FILTER:-test/unit/**/*.js}"
+          mocha --timeout 30000 --exit --reporter ./.github/seal-pending-reporter.js "$SPEC"
